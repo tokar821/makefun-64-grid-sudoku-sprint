@@ -1,164 +1,170 @@
-from __future__ import annotations
+import os
 
-from pathlib import Path
-
-FULL_MASK = 0x1FF
-
-ROW_OF = [i // 9 for i in range(81)]
-COL_OF = [i % 9 for i in range(81)]
-BOX_OF = [(r // 3) * 3 + (c // 3) for r in range(9) for c in range(9)]
-BIT_COUNT = [i.bit_count() for i in range(1 << 9)]
-BIT_TO_DIGIT = {1 << i: i + 1 for i in range(9)}
+COLS = 324
 
 
-def assign(
-    pos: int,
-    bit: int,
-    board: list[int],
-    rows: list[int],
-    cols: list[int],
-    boxes: list[int],
-    trail: list[tuple[int, int]],
-) -> None:
-    board[pos] = BIT_TO_DIGIT[bit]
-    rows[ROW_OF[pos]] |= bit
-    cols[COL_OF[pos]] |= bit
-    boxes[BOX_OF[pos]] |= bit
-    trail.append((pos, bit))
+def build():
+    max_nodes = COLS + 1 + 729 * 4 + 10
+    L = [0] * max_nodes
+    R = [0] * max_nodes
+    U = [0] * max_nodes
+    D = [0] * max_nodes
+    C = [0] * max_nodes
+    S = [0] * (COLS + 1)
+    row_of = [-1] * max_nodes
+    for i in range(COLS):
+        L[i] = i - 1
+        R[i] = i + 1
+        U[i] = D[i] = C[i] = i
+    L[0] = COLS
+    R[COLS - 1] = COLS
+    L[COLS] = COLS - 1
+    R[COLS] = 0
+    U[COLS] = D[COLS] = C[COLS] = COLS
+    n = COLS + 1
+    row_head = [-1] * 729
+    for i in range(9):
+        for j in range(9):
+            b = (i // 3) * 3 + (j // 3)
+            for d in range(9):
+                r = (i * 9 + j) * 9 + d
+                cols = (
+                    i * 9 + j,
+                    81 + i * 9 + d,
+                    162 + j * 9 + d,
+                    243 + b * 9 + d,
+                )
+                first = n
+                for col in cols:
+                    C[n] = col
+                    row_of[n] = r
+                    U[n] = U[col]
+                    D[n] = col
+                    D[U[col]] = n
+                    U[col] = n
+                    S[col] += 1
+                    n += 1
+                for k in range(4):
+                    L[first + k] = first + ((k - 1) % 4)
+                    R[first + k] = first + ((k + 1) % 4)
+                row_head[r] = first
+    return L, R, U, D, C, S, row_of, row_head
 
 
-def undo_to(
-    size: int,
-    board: list[int],
-    rows: list[int],
-    cols: list[int],
-    boxes: list[int],
-    trail: list[tuple[int, int]],
-) -> None:
-    while len(trail) > size:
-        pos, bit = trail.pop()
-        board[pos] = 0
-        rows[ROW_OF[pos]] ^= bit
-        cols[COL_OF[pos]] ^= bit
-        boxes[BOX_OF[pos]] ^= bit
+L0, R0, U0, D0, C0, S0, ROW_OF0, ROW_HEAD = build()
 
 
-def search(
-    positions: list[int],
-    board: list[int],
-    rows: list[int],
-    cols: list[int],
-    boxes: list[int],
-    trail: list[tuple[int, int]],
-) -> bool:
-    frame_start = len(trail)
+def solve_one(grid: str) -> str:
+    L = L0[:]
+    R = R0[:]
+    U = U0[:]
+    D = D0[:]
+    C = C0[:]
+    S = S0[:]
+    row_of = ROW_OF0
+    answer = []
 
-    while True:
-        progress = False
-        best_pos = -1
-        best_mask = 0
-        best_count = 10
-        solved = True
+    def cover(col):
+        R[L[col]] = R[col]
+        L[R[col]] = L[col]
+        i = D[col]
+        while i != col:
+            j = R[i]
+            while j != i:
+                U[D[j]] = U[j]
+                D[U[j]] = D[j]
+                S[C[j]] -= 1
+                j = R[j]
+            i = D[i]
 
-        for pos in positions:
-            if board[pos] != 0:
-                continue
+    def uncover(col):
+        i = U[col]
+        while i != col:
+            j = L[i]
+            while j != i:
+                S[C[j]] += 1
+                U[D[j]] = j
+                D[U[j]] = j
+                j = L[j]
+            i = U[i]
+        R[L[col]] = col
+        L[R[col]] = col
 
-            solved = False
-            mask = FULL_MASK & ~(rows[ROW_OF[pos]] | cols[COL_OF[pos]] | boxes[BOX_OF[pos]])
-            count = BIT_COUNT[mask]
+    for cell, ch in enumerate(grid):
+        if ch == "0":
+            continue
+        nd = ROW_HEAD[cell * 9 + (ord(ch) - 49)]
+        j = nd
+        while True:
+            cover(C[j])
+            j = R[j]
+            if j == nd:
+                break
+        answer.append(nd)
 
-            if count == 0:
-                undo_to(frame_start, board, rows, cols, boxes, trail)
-                return False
-
-            if count == 1:
-                assign(pos, mask, board, rows, cols, boxes, trail)
-                progress = True
-            elif count < best_count:
-                best_pos = pos
-                best_mask = mask
-                best_count = count
-
-        if solved:
+    def search() -> bool:
+        if R[COLS] == COLS:
             return True
+        col = R[COLS]
+        best = col
+        best_s = S[col]
+        while col != COLS:
+            if S[col] < best_s:
+                best_s = S[col]
+                best = col
+                if best_s <= 1:
+                    break
+            col = R[col]
+        if best_s == 0:
+            return False
+        cover(best)
+        r = D[best]
+        while r != best:
+            answer.append(r)
+            j = R[r]
+            while j != r:
+                cover(C[j])
+                j = R[j]
+            if search():
+                return True
+            j = L[r]
+            while j != r:
+                uncover(C[j])
+                j = L[j]
+            answer.pop()
+            r = D[r]
+        uncover(best)
+        return False
 
-        if not progress:
-            break
+    if not search():
+        raise ValueError("unsolved")
 
-    branch_start = len(trail)
-    mask = best_mask
-    while mask:
-        bit = mask & -mask
-        mask ^= bit
-        assign(best_pos, bit, board, rows, cols, boxes, trail)
-        if search(positions, board, rows, cols, boxes, trail):
-            return True
-        undo_to(branch_start, board, rows, cols, boxes, trail)
-
-    undo_to(frame_start, board, rows, cols, boxes, trail)
-    return False
+    out = ["0"] * 81
+    for nd in answer:
+        r = row_of[nd]
+        out[r // 9] = str((r % 9) + 1)
+    return "".join(out)
 
 
 def solve_grid(grid: str) -> str:
-    board = [0] * 81
-    rows = [0] * 9
-    cols = [0] * 9
-    boxes = [0] * 9
-    positions: list[int] = []
-
-    for pos, ch in enumerate(grid):
-        digit = ord(ch) - 48
-        if digit == 0:
-            positions.append(pos)
-            continue
-
-        bit = 1 << (digit - 1)
-        r = ROW_OF[pos]
-        c = COL_OF[pos]
-        b = BOX_OF[pos]
-        if (rows[r] | cols[c] | boxes[b]) & bit:
-            raise ValueError("invalid sudoku grid")
-        board[pos] = digit
-        rows[r] |= bit
-        cols[c] |= bit
-        boxes[b] |= bit
-
-    if positions and not search(positions, board, rows, cols, boxes, []):
-        raise ValueError("unsolved sudoku grid")
-
-    return "".join(chr(d + 48) for d in board)
-
-
-def locate_io() -> tuple[Path, Path]:
-    input_dir = Path("/input")
-    output_dir = Path("/output")
-    if input_dir.is_dir():
-        return input_dir, output_dir
-    return Path("input"), Path("output")
+    return solve_one(grid)
 
 
 def main() -> None:
-    input_dir, output_dir = locate_io()
-    input_files = sorted(p for p in input_dir.iterdir() if p.is_file() and p.suffix == ".in")
-    if len(input_files) != 1:
-        raise FileNotFoundError("expected exactly one input file")
-
-    in_file = input_files[0]
-    out_file = output_dir / f"{in_file.stem}.out"
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    lines = in_file.read_text(encoding="utf-8").splitlines()
-    if not lines:
-        raise ValueError("empty input")
-
-    count = int(lines[0])
-    grids = lines[1:]
-    if len(grids) != count:
-        raise ValueError("input count does not match grid lines")
-
-    solved = [solve_grid(grid) for grid in grids]
-    out_file.write_text("\n".join(solved) + "\n", encoding="utf-8")
+    indir = "/input" if os.path.isdir("/input") else "input"
+    outdir = "/output" if os.path.isdir("/input") else "output"
+    names = [n for n in os.listdir(indir) if n.endswith(".in")]
+    if len(names) != 1:
+        raise FileNotFoundError("expected one input")
+    name = names[0]
+    with open(os.path.join(indir, name), "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    n = int(lines[0])
+    grids = lines[1:1 + n]
+    out = "\n".join(solve_one(g) for g in grids) + "\n"
+    os.makedirs(outdir, exist_ok=True)
+    with open(os.path.join(outdir, name[:-3] + ".out"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(out)
 
 
 if __name__ == "__main__":
